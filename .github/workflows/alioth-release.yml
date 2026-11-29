@@ -19,11 +19,11 @@ on:
       ANYKERNEL_URL:
         description: 'AnyKernel Url (leave blank if you dont want AnyKernel)'
         default: 'https://github.com/re-noroi/anykernel3-test'
-        required: false
+        required: true
       CUSTOM_SED:
         description: 'Custom Kernel Version'
         default: '-FakeDreamer'
-        required: false
+        required: true
       COMPILER:
         description: 'Choose compiler'
         required: true
@@ -42,7 +42,7 @@ on:
           - stock
           - W-variant
           - oplus-variant
-        default: stock
+        default: W-variant
       LTO_CHOICE:
         required: true
         type: choice
@@ -67,7 +67,7 @@ on:
         description: '[Extra] Enable NoMount support (NOMOUNT)'
         required: false
         type: boolean
-        default: false
+        default: true
       ENABLE_RW_SWAPPINESS:
         description: '[Extra] Allow modification of swappiness'
         required: false
@@ -77,12 +77,12 @@ on:
         description: '[Extra] Enable bypass charging'
         required: false
         type: boolean
-        default: false
+        default: true
       ENABLE_SELINUX_SPOOF:
         description: '[Extra] Spoof SELinux enforcing status'
         required: false
         type: boolean
-        default: false
+        default: true
 
 jobs:
   build:
