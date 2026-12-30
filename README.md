@@ -6,6 +6,7 @@ An automated kernel builder using GitHub Actions.
 *   **alioth**
 *   **apollo**
 *   **munch**
+*   **lmi**
 *(Note: Support for other Mi-Kona devices may be added in the future.)*
 
 ## 🛠️ Features & Specifications
@@ -27,7 +28,7 @@ An automated kernel builder using GitHub Actions.
 ## 📦 Outputs
 The workflow will generate a single `.zip` archive containing the following:
 *   **Alioth:** 4 `dtbo`, 4 `dtb`, and 1 `Image.gz`
-*   **Apollo / Munch:** 2 `dtbo`, 4 `dtb`, and 1 `Image.gz`
+*   **Apollo / Munch / Lmi:** 2 `dtbo`, 4 `dtb`, and 1 `Image.gz`
 
 **Workflow Differences:**
 *   **Tester Workflows:** Outputs a `TEST` version archive.
