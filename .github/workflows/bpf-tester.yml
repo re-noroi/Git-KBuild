@@ -1,0 +1,372 @@
+name: FD-bpf-tester
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      KERNEL_TREE_1:
+        description: 'Kernel Tree'
+        default: 'https://github.com/re-noroi/kernel_sm8250'
+        required: true
+      KERNEL_TREE_BRANCH_1:
+        description: 'Kernel Tree Branch 1'
+        default: 'freesia'
+        required: true
+      CODENAME:
+        description: 'Codename (do not change)'
+        default: 'alioth'
+        required: true
+      ANYKERNEL_URL:
+        description: 'AnyKernel Url (leave blank if you dont want AnyKernel)'
+        default: 'https://github.com/re-noroi/anykernel3-test'
+        required: false
+      CUSTOM_SED:
+        description: 'Custom Kernel Version'
+        default: '-FakeDreamer'
+        required: false
+      COMPILER:
+        description: 'Choose compiler'
+        required: true
+        type: choice
+        options:
+          - neutron
+          - r574158
+          - r614150
+          - r639965
+        default: neutron
+      VARIANT:
+        description: '-W is only for rename'
+        required: true
+        type: choice
+        options:
+          - stock
+          - W-variant
+          - oplus-variant
+        default: stock
+      LTO_CHOICE:
+        required: true
+        type: choice
+        options:
+          - full_lto
+          - thin_lto
+        default: thin_lto
+      REMOVE_CYCLE_COUNT:
+        description: 'Remove cycle count'
+        required: true
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+        default: 'no'
+      ENABLE_NTSYNC:
+        description: '[Extra] Enable NT synchronization (NTSYNC)'
+        required: false
+        type: boolean
+        default: true
+      ENABLE_NOMOUNT:
+        description: '[Extra] Enable NoMount support (NOMOUNT)'
+        required: false
+        type: boolean
+        default: false
+      ENABLE_RW_SWAPPINESS:
+        description: '[Extra] Allow modification of swappiness'
+        required: false
+        type: boolean
+        default: false
+      ENABLE_BYPASS_CHARGING:
+        description: '[Extra] Enable bypass charging'
+        required: false
+        type: boolean
+        default: false
+      ENABLE_SELINUX_SPOOF:
+        description: '[Extra] Spoof SELinux enforcing status'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        kernel: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    env:
+      UPLOAD_TO_RELEASE: false
+
+    steps:
+      - name: Install Dependencies
+        run: sudo apt install flex libncurses6
+
+      - name: Download & Extract Clang
+        run: |
+          if [[ "${{ github.event.inputs.COMPILER }}" == "r574158" ]]; then
+            wget https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/ebcc6c3bef363bc539ea39f45b6abae1dce6ff1a/clang-r574158.tar.gz -O clang.tar.gz
+            mkdir clang
+            tar -xf clang.tar.gz -C clang
+          elif [[ "${{ github.event.inputs.COMPILER }}" == "r614150" ]]; then
+            wget https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/16fae8ef5b856b1d3e02a55274e4327c5842bb34/clang-r614150.tar.gz -O clang.tar.gz
+            mkdir clang
+            tar -xf clang.tar.gz -C clang
+          elif [[ "${{ github.event.inputs.COMPILER }}" == "r639965" ]]; then
+            wget https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/c85766b30cc6996057b3414cb30a8b2f0f98f75c/clang-r639965.tar.gz -O clang.tar.gz
+            mkdir clang
+            tar -xf clang.tar.gz -C clang
+          else
+            wget https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/06092026/neutron-clang-06092026.tar.zst -O clang.tar.zst
+            mkdir clang
+            unzstd -d clang.tar.zst
+            tar -xf clang.tar -C clang
+          fi
+          
+      - name: Set Kernel Environment Variables
+        run: |
+          echo "KERNEL_TREE_BRANCH=${{ github.event.inputs.KERNEL_TREE_BRANCH_1 }}" >> $GITHUB_ENV
+          
+      - name: Checkout Kernel via PAT
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          if [[ "${{ github.event.inputs.KERNEL_TREE_1 }}" == "private" ]]; then
+            REPO_URL="https://x-access-token:${GH_PAT}@github.com/re-noroi/FD-private.git"
+          else
+            REPO_URL="${{ github.event.inputs.KERNEL_TREE_1 }}"
+          fi
+          git clone --depth=1 --branch "${{ env.KERNEL_TREE_BRANCH }}" "${REPO_URL}" kernel_tree
+
+      - name: Kernel Version
+        run: |
+          cd kernel_tree
+          EXTRA=""
+          if [[ "${{ github.event.inputs.VARIANT }}" == "W-variant" ]]; then
+            EXTRA="-W"
+          elif [[ "${{ github.event.inputs.VARIANT }}" == "oplus-variant" ]]; then
+            EXTRA="-oplus"
+          fi
+          sed -i -e "s/CONFIG_LOCALVERSION=\"-FakeDreamer\"/CONFIG_LOCALVERSION=\"${{ github.event.inputs.CUSTOM_SED }}${EXTRA}\"/" arch/arm64/configs/vendor/alioth_defconfig
+
+      - name: Remove cycle count
+        if: ${{ github.event.inputs.REMOVE_CYCLE_COUNT == 'yes' }}
+        run: |
+          cd kernel_tree
+          sed -i '/case POWER_SUPPLY_PROP_CYCLE_COUNT:/,/break;/c\
+          \tcase POWER_SUPPLY_PROP_CYCLE_COUNT:\
+          \t#ifdef CONFIG_BATT_VERIFY_BY_DS28E16\
+          \t\tpval->intval = fg->maxim_cycle_count;\
+          \t#else\
+          \t\trc = get_cycle_count(chip->counter, &pval->intval);\
+          \t#endif\
+          \t\tbreak;' drivers/power/supply/qcom/qpnp-fg-gen4.c
+
+      - name: Change different battery type
+        if: matrix.kernel == 3 || matrix.kernel == 4
+        run: |
+          cd kernel_tree
+          sed -i -e '/qcom,j3s-batt-profile;/d' arch/arm64/boot/dts/vendor/qcom/alioth-sm8250.dtsi
+          sed -i -e '/fg-gen4-batterydata-apollo-sun-5000mah.dtsi/d' arch/arm64/boot/dts/vendor/qcom/alioth-sm8250.dtsi
+
+      - name: Revert to stock gpufreq
+        if: matrix.kernel == 3 || matrix.kernel == 4
+        run: |
+          cd kernel_tree
+          patch -p1 -f < "0001-stock-gpu-freq.patch"
+
+      - name: Strip incompatible MLGO flags for older compilers
+        if: ${{ github.event.inputs.COMPILER != 'r614150' && github.event.inputs.COMPILER != 'r639965' }}
+        run: |
+          cd kernel_tree
+          if [[ "${{ github.event.inputs.COMPILER }}" == "neutron" ]]; then
+            sed -i -e '/regalloc-enable-advisor/s/^/#/' -e '/enable-ml-inliner/s/^/#/' -e '/ml-inliner-model-selector/s/^/#/' Makefile
+          else
+            sed -i -e '/ml-inliner-model-selector/s/^/#/' Makefile
+          fi
+
+      - name: Change LTO Type
+        if: ${{ github.event.inputs.LTO_CHOICE == 'thin_lto' }}
+        run: |
+          cd kernel_tree
+          sed -i -e '/# CONFIG_LTO_CLANG_THIN is not set/c\CONFIG_LTO_CLANG_THIN=y;' arch/arm64/configs/vendor/alioth_defconfig
+          sed -i -e '/CONFIG_LTO_CLANG_FULL=y/c\# CONFIG_LTO_CLANG_FULL is not set;' arch/arm64/configs/vendor/alioth_defconfig
+
+      - name: Oplus Features
+        if: ${{ github.event.inputs.VARIANT == 'oplus-variant' }}
+        run: |
+          cd kernel_tree
+          sed -i -e '/# CONFIG_OPLUS_PORT is not set/c\CONFIG_OPLUS_PORT=y;' arch/arm64/configs/vendor/alioth_defconfig
+
+      - name: Apply Custom Feature Switches
+        run: |
+          cd kernel_tree
+          DEFCONFIG="arch/arm64/configs/vendor/alioth_defconfig"
+          
+          chmod +x ./scripts/config
+
+          # Function to toggle configs and echo the status
+          toggle_config() {
+            local feature=$1
+            local state=$2
+            
+            if [[ "$state" == 'true' ]]; then
+              echo "  [+] Enabling $feature"
+              ./scripts/config --file $DEFCONFIG --enable "$feature"
+            else
+              echo "  [-] Disabling $feature"
+              ./scripts/config --file $DEFCONFIG --disable "$feature"
+            fi
+          }
+
+          echo "==== Applying Extra Features ===="
+          toggle_config "CONFIG_NTSYNC" "${{ github.event.inputs.ENABLE_NTSYNC }}"
+          toggle_config "CONFIG_NOMOUNT" "${{ github.event.inputs.ENABLE_NOMOUNT }}"
+          toggle_config "CONFIG_RW_SWAPPINESS" "${{ github.event.inputs.ENABLE_RW_SWAPPINESS }}"
+          toggle_config "CONFIG_BYPASS_CHARGING" "${{ github.event.inputs.ENABLE_BYPASS_CHARGING }}"
+          if [[ "${{ github.event.inputs.VARIANT }}" == "oplus-variant" ]]; then
+            echo "  [=] CONFIG_SELINUX_SPOOF enabled via OPLUS_PORT default"
+          else
+            toggle_config "CONFIG_SELINUX_SPOOF" "${{ github.event.inputs.ENABLE_SELINUX_SPOOF }}"
+          fi
+          echo "================================="
+
+      - name: Apply Modifications (if modified build)
+        if: matrix.kernel == 2 || matrix.kernel == 4
+        run: |
+          cd kernel_tree
+          sed -i -e '/<2553600>,/c\<2553600>;' arch/arm64/boot/dts/vendor/qcom/kona.dtsi
+          sed -i -e '/<2649600>,/c\//<2649600>,' arch/arm64/boot/dts/vendor/qcom/kona.dtsi
+          sed -i -e '/<2745600>,/c\//<2745600>,' arch/arm64/boot/dts/vendor/qcom/kona.dtsi
+          sed -i -e '/<2841600>,/c\//<2841600>,' arch/arm64/boot/dts/vendor/qcom/kona.dtsi
+          sed -i -e '/<3187200>;/c\//<3187200>;' arch/arm64/boot/dts/vendor/qcom/kona.dtsi
+          sed -i -e 's/qcom,mdss-pan-physical-width-dimension = <70>;/qcom,mdss-pan-physical-width-dimension = <695>;/' arch/arm64/boot/dts/vendor/qcom/dsi-panel-k11a-38-08-0a-dsc-cmd.dtsi
+          sed -i -e 's/qcom,mdss-pan-physical-height-dimension = <155>;/qcom,mdss-pan-physical-height-dimension = <1546>;/' arch/arm64/boot/dts/vendor/qcom/dsi-panel-k11a-38-08-0a-dsc-cmd.dtsi
+      
+      - name: Build Kernel
+        run: |
+          export PATH="$(pwd)/clang/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=ARM64
+          export KBUILD_BUILD_USER="renoroi"
+          export KBUILD_BUILD_HOST="dreamstate"
+          export KBUILD_BUILD_TIMESTAMP="$(TZ=UTC-7 date)"
+          cd kernel_tree
+          make O=out vendor/alioth_defconfig
+
+          # Collect structure layouts for the BPF ABI audit
+          if [[ "${{ matrix.kernel }}" == 1 ]]; then
+            echo "Generating Clang structure layouts..."
+
+            make O=out CC=clang \
+              CROSS_COMPILE=aarch64-linux-gnu- \
+              LLVM=1 LLVM_IAS=1 \
+              CFLAGS_asm-offsets.o="-Xclang -fdump-record-layouts" \
+              prepare > ../struct-layouts.txt 2>&1 || {
+                cat ../struct-layouts.txt
+                exit 1
+              }
+
+            cp out/.config ../kernel-config.txt
+            git rev-parse HEAD > ../kernel-revision.txt
+            clang --version > ../clang-version.txt
+
+            echo "Checking task_struct layout..."
+            grep -nE '^[[:space:]]*0 \| struct task_struct$' \
+              ../struct-layouts.txt || echo "WARNING: task_struct layout not found"
+
+            echo "Structure layout dump generated."
+          fi
+
+          make O=out CC=clang -j$(nproc --all) CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 LLVM_IAS=1
+
+          if [[ "${{ matrix.kernel }}" == 1 ]]; then
+            cp out/arch/arm64/boot/Image.gz ../Image.gz
+            mv out/arch/arm64/boot/dtbo.img ../alioth-j3s-dtbo-aosp.img
+            mv out/arch/arm64/boot/dtb.img ../alioth-normal-dtb
+          elif [[ "${{ matrix.kernel }}" == 2 ]]; then
+            mv out/arch/arm64/boot/dtbo.img ../alioth-j3s-dtbo-miui.img
+            mv out/arch/arm64/boot/dtb.img ../alioth-effcpu-dtb
+          elif [[ "${{ matrix.kernel }}" == 3 ]]; then
+            mv out/arch/arm64/boot/dtb.img ../alioth-normal-gpustk-dtb
+            mv out/arch/arm64/boot/dtbo.img ../alioth-stock-dtbo-aosp.img
+          else
+            mv out/arch/arm64/boot/dtb.img ../alioth-effcpu-gpustk-dtb
+            mv out/arch/arm64/boot/dtbo.img ../alioth-stock-dtbo-miui.img
+          fi
+
+      - name: Upload BPF ABI Audit
+        if: ${{ always() && matrix.kernel == 1 }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bpf-abi-audit-alioth
+          path: |
+            struct-layouts.txt
+            kernel-config.txt
+            kernel-revision.txt
+            clang-version.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload Kernel Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-1-${{ matrix.kernel }}
+          path: |
+            *.img
+            *-dtb
+            Image.gz
+
+  package_anykernel:
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Kernel Build Original
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-1-1
+          path: kernel-1-1
+
+      - name: Download Kernel Build Modified
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-1-2
+          path: kernel-1-2
+
+      - name: Download Kernel Build Stock + Stock GPU
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-1-3
+          path: kernel-1-3
+
+      - name: Download Kernel Build Effcpu + Stock GPU
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-1-4
+          path: kernel-1-4
+
+      - name: Clone AnyKernel3
+        run: git clone --recursive --depth=1 ${{ github.event.inputs.ANYKERNEL_URL }} -b main AnyKernel3-1
+
+      - name: Move Kernel Files to AnyKernel3
+        run: |
+          mv kernel-1-1/* AnyKernel3-1/
+          mv kernel-1-2/* AnyKernel3-1/
+          mv kernel-1-3/* AnyKernel3-1/
+          mv kernel-1-4/* AnyKernel3-1/
+
+      - name: Define ZIP Name
+        run: |
+          COMPILED_DATE=$(date +%Y%m%d)
+          EXTRA2=""
+          if [[ "${{ github.event.inputs.VARIANT }}" == "W-variant" ]]; then
+            EXTRA2="-W"
+          elif [[ "${{ github.event.inputs.VARIANT }}" == "oplus-variant" ]]; then
+            EXTRA2="-OPLUS"
+          fi
+          echo "ZIP_NAME=[FD-][TEST-${{ github.event.inputs.CODENAME }}-${COMPILED_DATE}${EXTRA2}]" >> $GITHUB_ENV
+
+      - name: Upload Flashable Kernel Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: |
+            AnyKernel3-1/
+            !AnyKernel3-1/.git
+            !AnyKernel3-1/.github
