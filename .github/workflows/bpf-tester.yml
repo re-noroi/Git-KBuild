@@ -253,6 +253,7 @@ jobs:
           if [[ "${{ matrix.kernel }}" == 1 ]]; then
             echo "Generating Clang structure layouts..."
 
+            # Collect task_struct, thread_struct, cgroup, etc.
             make O=out CC=clang \
               CROSS_COMPILE=aarch64-linux-gnu- \
               LLVM=1 LLVM_IAS=1 \
@@ -262,16 +263,29 @@ jobs:
                 exit 1
               }
 
+            # Collect cgroup_root and additional cgroup structures
+            make O=out CC=clang \
+              CROSS_COMPILE=aarch64-linux-gnu- \
+              LLVM=1 LLVM_IAS=1 \
+              CFLAGS_cgroup.o="-Xclang -fdump-record-layouts" \
+              kernel/cgroup/cgroup.o >> ../struct-layouts.txt 2>&1 || {
+                cat ../struct-layouts.txt
+                exit 1
+              }
+
             cp out/.config ../kernel-config.txt
             git rev-parse HEAD > ../kernel-revision.txt
             clang --version > ../clang-version.txt
 
-            echo "Checking task_struct layout..."
-            grep -nE '^[[:space:]]*0 \| struct task_struct$' \
-              ../struct-layouts.txt || echo "WARNING: task_struct layout not found"
+            echo "Checking structure layouts..."
+            for struct in task_struct thread_struct cgroup cgroup_root cgroup_bpf; do
+              grep -nE "^[[:space:]]*0 \| struct ${struct}$" \
+                ../struct-layouts.txt || echo "WARNING: ${struct} layout not found"
+            done
 
             echo "Structure layout dump generated."
           fi
+
 
           make O=out CC=clang -j$(nproc --all) CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 LLVM_IAS=1
 
